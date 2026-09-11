@@ -2377,6 +2377,8 @@ class ProductController extends Controller
         return $products;
     }
 
+    
+
     public function getBestSelling(Request $request)
     {
         try {

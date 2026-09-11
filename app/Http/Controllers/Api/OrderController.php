@@ -29,6 +29,8 @@ use Illuminate\Support\Facades\DB;
 use App\Models\ActiveCoupon;
 use App\Models\Promotion;
 use Illuminate\Support\Facades\Log;
+use Botble\Ecommerce\Facades\OrderHelper;
+use Botble\Ecommerce\Enums\ShippingStatusEnum;
 
 class OrderController extends Controller
 {
@@ -3378,5 +3380,100 @@ class OrderController extends Controller
         return response()->json([
             'message' => 'Customer Found Successfully',
         ]);
+    }
+
+    public function customerCancelOrder(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'order_id'    => 'required',
+            'customer_id' => 'required',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validation error',
+                'errors'  => $validator->errors()
+            ], 422);
+        }
+
+        $orderId = $request->input('order_id');
+        $customerId = $request->input('customer_id');
+        $reason = $request->input('reason', 'Cancelled by customer');
+        $reasonDescription = $request->input('reason_description');
+
+        /** @var Order $order */
+        $order = Order::where('id', $orderId)
+            ->where('user_id', $customerId)
+            ->with(['address', 'products'])
+            ->first();
+
+        if (!$order) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Order not found or you do not have permission to cancel this order.'
+            ], 404);
+        }
+
+        // Check if order is already cancelled
+        if ($order->status == OrderStatusEnum::CANCELED) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This order has already been cancelled.'
+            ], 400);
+        }
+
+        // Check if order is eligible for cancellation: only pending or processing
+        if (!in_array($order->status, [OrderStatusEnum::PENDING, OrderStatusEnum::PROCESSING])) {
+            $statusLabel = is_object($order->status) && method_exists($order->status, 'label') 
+                ? $order->status->label() 
+                : (string)$order->status;
+            return response()->json([
+                'success' => false,
+                'message' => 'Order cannot be cancelled because it is already ' . $statusLabel . '.'
+            ], 400);
+        }
+
+        // Check shipment status if shipment exists
+        if ($order->shipment && $order->shipment->id) {
+            $allowedShippingStatuses = [
+                ShippingStatusEnum::NOT_APPROVED,
+                ShippingStatusEnum::PENDING,
+                ShippingStatusEnum::ARRANGE_SHIPMENT,
+            ];
+            if (!in_array($order->shipment->status, $allowedShippingStatuses)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Order cannot be cancelled because shipment has already been dispatched.'
+                ], 400);
+            }
+        }
+
+        try {
+            OrderHelper::cancelOrder($order, $reason, $reasonDescription);
+
+            $customerName = $order->address->name ?? ($order->user->name ?? 'Customer');
+            $description = "Order was cancelled by customer {$customerName}" . ($reason ? " (Reason: {$reason})" : "");
+            if ($reasonDescription) {
+                $description .= " - " . $reasonDescription;
+            }
+
+            OrderHistory::create([
+                'action'      => OrderHistoryActionEnum::CANCEL_ORDER,
+                'description' => $description,
+                'order_id'    => $order->id,
+            ]);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Order #' . ($order->code ?? $order->id) . ' has been cancelled successfully.'
+            ]);
+        } catch (\Exception $e) {
+            Log::error('Customer order cancellation error: ' . $e->getMessage());
+            return response()->json([
+                'success' => false,
+                'message' => 'An error occurred while cancelling the order: ' . $e->getMessage()
+            ], 500);
+        }
     }
 }
