@@ -3133,11 +3133,32 @@ class OrderController extends Controller
         }
 
         // Sorting
-        $orderBy = $request->input('orderBy', 'ec_orders.id');
-        $orderDir = $request->input('orderDir', 'desc');
-        if (in_array($orderBy, $columns)) {
-            $dataQuery->orderBy($orderBy, $orderDir);
-        }
+        $sortColumnMap = [
+            'id' => 'ec_orders.id',
+            'code' => 'ec_orders.id',
+            'created_at' => 'ec_orders.created_at',
+            'status' => 'ec_orders.status',
+            'amount' => 'ec_orders.amount',
+            'tax_amount' => 'ec_orders.tax_amount',
+            'sub_total' => 'ec_orders.sub_total',
+            'coupon_code' => 'ec_orders.coupon_code',
+            'payment_channel' => 'payments.payment_channel',
+            'ec_orders.id' => 'ec_orders.id',
+            'ec_orders.code' => 'ec_orders.code',
+            'ec_orders.created_at' => 'ec_orders.created_at',
+            'ec_orders.status' => 'ec_orders.status',
+            'ec_orders.amount' => 'ec_orders.amount',
+            'ec_orders.tax_amount' => 'ec_orders.tax_amount',
+            'ec_orders.sub_total' => 'ec_orders.sub_total',
+            'ec_orders.coupon_code' => 'ec_orders.coupon_code',
+            'payments.payment_channel' => 'payments.payment_channel',
+        ];
+
+        $orderByParam = $request->input('orderBy', 'ec_orders.id');
+        $orderDirParam = strtolower($request->input('orderDir', 'desc')) === 'asc' ? 'asc' : 'desc';
+
+        $sortColumn = $sortColumnMap[$orderByParam] ?? 'ec_orders.id';
+        $dataQuery->orderBy($sortColumn, $orderDirParam);
 
         // Pagination
         $page = (int) $request->input('page', 1);
