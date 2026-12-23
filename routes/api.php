@@ -8,6 +8,8 @@ use App\Http\Controllers\Api\BlogController;
 use App\Http\Controllers\Api\ContactController;
 use App\Http\Controllers\Api\TabbyCronController;
 use App\Http\Controllers\Api\ProductReviewController as ApiProductReviewController;
+use App\Http\Controllers\Api\SaudiAddressController;
+use App\Http\Controllers\Api\ApplePayController;
 /*
 |--------------------------------------------------------------------------
 | API Routes
@@ -32,7 +34,7 @@ Route::middleware('customLogs')->group(function () {
 
     Route::get('/customer', [AuthController::class, 'getCustomer']);
 
-    Route::post('/submitReview', [AuthController::class, 'submitReview']);
+    Route::withoutMiddleware('customLogs')->post('/submitReview', [AuthController::class, 'submitReview']);
 
     Route::get('/freeGiftProducts', [ProductController::class, 'freeGiftProducts']);
 
@@ -57,6 +59,7 @@ Route::middleware('customLogs')->group(function () {
     Route::withoutMiddleware('customLogs')->post('/allProducts', [ProductController::class, 'getAllProducts']);
     Route::withoutMiddleware('customLogs')->post('/exportProducts', [ProductController::class, 'getExportProducts']);
     Route::withoutMiddleware('customLogs')->post('/productSEO', [ProductController::class, 'getProductSEO']);
+    Route::withoutMiddleware('customLogs')->match(['get', 'post'], '/staticPageSEO', [\Botble\StaticPageSeo\Http\Controllers\Api\StaticPageSeoApiController::class, 'getStaticPageSEO']);
 
     // Order Routes
     Route::post('/storeOrder', [OrderController::class, 'storeOrder']);
@@ -66,6 +69,11 @@ Route::middleware('customLogs')->group(function () {
     Route::post('/trackOrder', [OrderController::class, 'trackOrder']);
     Route::post('/orderDetails', [OrderController::class, 'orderDetails']);
     Route::post('/validateCoupon', [OrderController::class, 'validateCoupon']);
+
+    // Direct Apple Pay (PayTabs) — allowlisted customers only, enforced in ApplePayController
+    Route::get('/applePay/config', [ApplePayController::class, 'config']);
+    Route::post('/applePay/validateMerchant', [ApplePayController::class, 'validateMerchant'])->middleware('throttle:20,1');
+    Route::post('/applePay/charge', [ApplePayController::class, 'charge'])->middleware('throttle:10,1');
 
     // Blog Routes
     Route::withoutMiddleware('customLogs')->post('/blogs', [BlogController::class, 'getBlogs']);
@@ -85,9 +93,15 @@ Route::middleware('customLogs')->group(function () {
     Route::post('/customerAddressUpdate', [OrderController::class, 'customerAddressUpdate']);
     Route::get('/customerOrders', [OrderController::class, 'customerOrders']);
     Route::post('/customerOrderDetails', [OrderController::class, 'customerOrderDetails']);
+    Route::post('/customerCancelOrder', [OrderController::class, 'customerCancelOrder']);
     Route::post('/customerCouponDetails', [OrderController::class, 'customerCouponDetails']);
     Route::post('/customerPasswordCheck', [OrderController::class, 'customerPasswordCheck']);
+<<<<<<< HEAD
     Route::post('/customerCancelOrder', [OrderController::class, 'customerCancelOrder']);
+=======
+    Route::post('/address/lookup', [SaudiAddressController::class, 'lookup']);
+    Route::get('/address/search', [SaudiAddressController::class, 'search']);
+>>>>>>> saad
 
     Route::withoutMiddleware('restrict.domains')->post('/tamaraPaymentResponse', [OrderController::class, 'tamaraPaymentResponse']);
     Route::withoutMiddleware('restrict.domains')->any('/tamaraPaymentWebhook', [OrderController::class, 'tamaraPaymentWebhook']);
