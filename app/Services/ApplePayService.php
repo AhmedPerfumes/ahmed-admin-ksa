@@ -294,7 +294,7 @@ class ApplePayService
 
         try {
             // Existing service: payment row (charge_id = tran_ref), coupon redeem, SMS, email, history
-            $this->createPaymentForOrderService->execute($order, 'paytabs', $status, $order->user_id, $tranRef, $description);
+            $this->createPaymentForOrderService->execute($order, 'applepay', $status, $order->user_id, $tranRef, $description);
         } catch (Throwable $e) {
             Log::error('ApplePay: recording payment failed', ['order' => $order->code, 'tran_ref' => $tranRef, 'error' => $e->getMessage()]);
         }
