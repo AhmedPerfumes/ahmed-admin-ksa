@@ -11,10 +11,36 @@ use Carbon\Carbon;
 class TrackerController extends Controller
 {
     /**
+     * Regex pattern matching known crawlers, headless browsers, and automated bots.
+     * Deliberately excludes real in-app mobile browsers (e.g. TikTok/Snapchat/Instagram webviews).
+     */
+    public const BOT_UA_REGEX = 'bot\b|crawl|spider|headlesschrome|headless|nexus 5x build/mmb29p|chrome-lighthouse|lighthouse|pagespeed|gtmetrix|pingdom|uptimerobot|slurp|bingpreview|facebookexternalhit|meta-externalagent|bytespider|ahrefs|semrush|mj12|dotbot|petalbot|yandex|baidu|gptbot|claudebot|perplexitybot|applebot|twitterbot|linkedinbot|puppeteer|playwright|selenium|phantomjs|scrapy|python-requests|python-urllib|curl/|wget/|go-http-client|java/|libwww-perl';
+
+    /**
+     * Check whether a User-Agent string belongs to a known bot/crawler.
+     */
+    public static function isBotUserAgent(?string $userAgent): bool
+    {
+        if (empty($userAgent)) {
+            return false;
+        }
+
+        return (bool) preg_match('~' . self::BOT_UA_REGEX . '~i', $userAgent);
+    }
+
+    /**
      * Batch collection endpoint for standalone custom analytics tracker.
      */
     public function collect(Request $request)
     {
+        $serverAgent = substr($request->userAgent() ?? '', 0, 500);
+        if (self::isBotUserAgent($serverAgent)) {
+            return response()->json([
+                'status'   => 'ignored',
+                'inserted' => 0,
+            ]);
+        }
+
         $payload = $request->all();
 
         // Support both { "events": [...] } and direct array of events
@@ -30,8 +56,13 @@ class TrackerController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Batch size exceeds maximum limit of 15 events'], 422);
         }
 
-        $serverIp = $request->ip();
-        $serverAgent = substr($request->userAgent() ?? '', 0, 500);
+        $serverIp = $this->resolveClientIp($request);
+        $cfCountry = strtoupper(trim((string) $request->header('CF-IPCountry', '')));
+        if ($cfCountry === '' || in_array($cfCountry, ['XX', 'T1'], true) || strlen($cfCountry) !== 2) {
+            $cfCountry = null;
+        }
+        $cfCity = trim((string) $request->header('CF-IPCity', '')) ?: null;
+
         $now = Carbon::now();
 
         $rowsToInsert = [];
@@ -40,12 +71,34 @@ class TrackerController extends Controller
                 continue;
             }
 
-            $eventData = isset($event['event_data']) && is_array($event['event_data'])
-                ? json_encode($event['event_data'])
-                : (is_string($event['event_data'] ?? null) ? $event['event_data'] : null);
+            $eventAgent = !empty($event['user_agent']) ? substr($event['user_agent'], 0, 500) : $serverAgent;
+            if (self::isBotUserAgent($eventAgent)) {
+                continue;
+            }
+
+            if (isset($event['event_data']) && is_array($event['event_data'])) {
+                if (isset($event['event_data']['product_name']) && is_string($event['event_data']['product_name'])) {
+                    $event['event_data']['product_name'] = trim(html_entity_decode($event['event_data']['product_name'], ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+                }
+                if (isset($event['event_data']['items']) && is_array($event['event_data']['items'])) {
+                    foreach ($event['event_data']['items'] as &$it) {
+                        if (is_array($it) && isset($it['product_name']) && is_string($it['product_name'])) {
+                            $it['product_name'] = trim(html_entity_decode($it['product_name'], ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+                        }
+                    }
+                    unset($it);
+                }
+                $eventData = json_encode($event['event_data']);
+            } else {
+                $eventData = is_string($event['event_data'] ?? null) ? $event['event_data'] : null;
+            }
 
             $clientIp = !empty($event['ip_address']) ? $event['ip_address'] : $serverIp;
-            $location = $this->resolveLocation($clientIp, $event['country'] ?? null, $event['city'] ?? null);
+            $location = $this->resolveLocation(
+                $clientIp,
+                $event['country'] ?? $cfCountry,
+                $event['city'] ?? $cfCity
+            );
 
             $pageUrl = $event['page_url'] ?? '';
             $referrerUrl = $event['referrer'] ?? '';
@@ -190,42 +243,103 @@ class TrackerController extends Controller
     }
 
     /**
-     * Resolve Country & City from IP address or provided parameters.
+     * Extract real client IP behind Cloudflare / reverse proxies.
+     */
+    private function resolveClientIp(Request $request): string
+    {
+        $candidates = [];
+
+        foreach (['CF-Connecting-IP', 'True-Client-IP', 'X-Real-IP'] as $header) {
+            $val = trim((string) $request->header($header, ''));
+            if ($val !== '') {
+                $candidates[] = $val;
+            }
+        }
+
+        $xff = (string) $request->header('X-Forwarded-For', '');
+        if ($xff !== '') {
+            foreach (explode(',', $xff) as $part) {
+                $part = trim($part);
+                if ($part !== '') {
+                    $candidates[] = $part;
+                }
+            }
+        }
+
+        // Prefer the first valid public IP
+        foreach ($candidates as $ip) {
+            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                return $ip;
+            }
+        }
+
+        // Fall back to first valid IP (including private) or Laravel's request->ip()
+        foreach ($candidates as $ip) {
+            if (filter_var($ip, FILTER_VALIDATE_IP)) {
+                return $ip;
+            }
+        }
+
+        return (string) ($request->ip() ?? '');
+    }
+
+    /**
+     * Resolve Country & City from IP address or provided/CDN parameters.
+     * Never caches failed or rate-limited geo lookups as 'Local'.
      */
     private function resolveLocation(?string $ip, ?string $providedCountry, ?string $providedCity): array
     {
-        $country = !empty($providedCountry) ? strtoupper($providedCountry) : null;
-        $city = !empty($providedCity) ? ucfirst($providedCity) : null;
+        $country = !empty($providedCountry) ? strtoupper(trim($providedCountry)) : null;
+        $city = !empty($providedCity) ? ucfirst(trim($providedCity)) : null;
 
         if ($country && $city) {
             return ['country' => $country, 'city' => $city];
         }
 
-        if (empty($ip) || in_array($ip, ['127.0.0.1', '::1', 'localhost']) || str_starts_with($ip, '192.168.') || str_starts_with($ip, '10.')) {
+        // Only label as Local when the IP is actually empty or private/loopback
+        $isPublicIp = !empty($ip) && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+        if (!$isPublicIp) {
             return [
                 'country' => $country ?: 'Local',
                 'city'    => $city ?: 'Testing Server',
             ];
         }
 
-        $cacheKey = "ip_geo_{$ip}";
-        return cache()->remember($cacheKey, 86400, function () use ($ip, $country, $city) {
-            try {
-                $response = Http::timeout(2)->get("http://ip-api.com/json/{$ip}?fields=countryCode,country,city");
-                if ($response->ok()) {
-                    $data = $response->json();
+        $cacheKey = "ip_geo_v2_{$ip}";
+        $cached = cache()->get($cacheKey);
+        if (is_array($cached) && !empty($cached['country'])) {
+            return [
+                'country' => $country ?: $cached['country'],
+                'city'    => $city ?: ($cached['city'] ?? 'Unknown'),
+            ];
+        }
+
+        try {
+            $response = Http::timeout(2)->get("http://ip-api.com/json/{$ip}?fields=status,countryCode,city");
+            if ($response->ok()) {
+                $data = $response->json();
+                if (($data['status'] ?? '') === 'success' && !empty($data['countryCode'])) {
+                    $resolved = [
+                        'country' => strtoupper($data['countryCode']),
+                        'city'    => !empty($data['city']) ? $data['city'] : 'Unknown',
+                    ];
+                    // Only cache verified successful lookups for 24h
+                    cache()->put($cacheKey, $resolved, 86400);
+
                     return [
-                        'country' => $country ?: ($data['countryCode'] ?? 'Local'),
-                        'city'    => $city ?: ($data['city'] ?? 'Testing Server'),
+                        'country' => $country ?: $resolved['country'],
+                        'city'    => $city ?: $resolved['city'],
                     ];
                 }
-            } catch (\Exception $e) {}
+            }
+        } catch (\Exception $e) {
+            // Do not cache transient timeouts or rate-limit (429) failures
+        }
 
-            return [
-                'country' => $country ?: 'Local',
-                'city'    => $city ?: 'Testing Server',
-            ];
-        });
+        return [
+            'country' => $country ?: 'Unknown',
+            'city'    => $city ?: 'Unknown',
+        ];
     }
 
     /**
@@ -252,17 +366,45 @@ class TrackerController extends Controller
 
     /**
      * Endpoint for Cloudways Cron curl to trigger analytics:cart-recovery command
+     * Supports ?dry_run=1, ?hours=24, ?session_id=..., and ?max_seconds=48
      */
-    public function runCartRecovery()
+    public function runCartRecovery(Request $request)
     {
         try {
-            \Illuminate\Support\Facades\Artisan::call('analytics:cart-recovery');
+            @set_time_limit(0);
+
+            $isDryRun = $request->boolean('dry_run');
+            $maxSeconds = $request->filled('max_seconds')
+                ? max(0, intval($request->query('max_seconds')))
+                : ($isDryRun ? 0 : 48);
+
+            $params = [
+                '--max-seconds' => $maxSeconds,
+            ];
+
+            if ($isDryRun) {
+                $params['--dry-run'] = true;
+            }
+
+            if ($request->filled('session_id')) {
+                $params['--session_id'] = (string) $request->query('session_id');
+            }
+
+            if ($request->filled('hours')) {
+                $params['--hours'] = max(3, intval($request->query('hours')));
+            }
+
+            \Illuminate\Support\Facades\Artisan::call('analytics:cart-recovery', $params);
             $output = \Illuminate\Support\Facades\Artisan::output();
 
             return response()->json([
-                'status'  => 'success',
-                'message' => 'Cart recovery process executed successfully.',
-                'output'  => trim($output),
+                'status'      => 'success',
+                'dry_run'     => $isDryRun,
+                'max_seconds' => $maxSeconds,
+                'message'     => $isDryRun
+                    ? 'Cart recovery dry-run completed (no SMS sent).'
+                    : 'Cart recovery process executed successfully.',
+                'output'      => trim($output),
             ]);
         } catch (\Exception $e) {
             return response()->json([

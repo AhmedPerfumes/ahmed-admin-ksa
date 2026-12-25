@@ -10,6 +10,7 @@ use Botble\Base\Forms\FieldOptions\RadioFieldOption;
 use Botble\Base\Forms\FieldOptions\SelectFieldOption;
 use Botble\Base\Forms\FieldOptions\StatusFieldOption;
 use Botble\Base\Forms\FieldOptions\TagFieldOption;
+use Botble\Base\Forms\FieldOptions\TextFieldOption;
 use Botble\Base\Forms\Fields\EditorField;
 use Botble\Base\Forms\Fields\MediaImageField;
 use Botble\Base\Forms\Fields\OnOffField;
@@ -47,6 +48,16 @@ class PostForm extends FormAbstract
             )
             ->add('name', TextField::class, NameFieldOption::make()->required()->toArray())
             ->add('description', TextareaField::class, DescriptionFieldOption::make()->toArray())
+            ->add(
+                'link',
+                TextField::class,
+                TextFieldOption::make()
+                    ->label('Button / CTA Link')
+                    ->placeholder('https://... or /shop (defaults to shop page if empty)')
+                    ->helperText('Redirect link for CTA button and popup on the blog page.')
+                    ->maxLength(500)
+                    ->toArray()
+            )
             ->add(
                 'is_featured',
                 OnOffField::class,

@@ -16,6 +16,7 @@ class TrackerRecoveryLog extends Model
     protected $fillable = [
         'session_id',
         'phone',
+        'email',
         'channel',
         'status',
         'message_content',

@@ -14,8 +14,12 @@ class Promotion extends BaseModel
 
     protected $fillable = [
         'name',
+        'name_ar',
         'type',
         'description',
+        'description_ar',
+        'image',
+        'image_ar',
         'isDeleted',
         'start_date',
         'end_date',

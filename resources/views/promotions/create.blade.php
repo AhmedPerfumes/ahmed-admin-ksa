@@ -9,15 +9,21 @@
                         <h1 class="h4 mb-0">{{ isset($promotion) ? 'Edit Promotion' : 'Create Promotion' }}</h1>
                     </div>
                     <div class="card-body">
-                        <form id="promotionForm" action="{{ isset($promotion) ? route('promotions.update', $promotion->id) : route('promotions.store') }}" method="POST">
+                        <form id="promotionForm" action="{{ isset($promotion) ? route('promotions.update', $promotion->id) : route('promotions.store') }}" method="POST" enctype="multipart/form-data">
                             @csrf
                             @if (isset($promotion))
                                 @method('PUT')
                             @endif
 
-                            <div class="mb-3">
-                                <label for="name" class="form-label">Promotion Name</label>
-                                <input type="text" name="name" id="name" class="form-control" value="{{ old('name', isset($promotion) ? $promotion->name : '') }}" required>
+                            <div class="row">
+                                <div class="col-md-6 mb-3">
+                                    <label for="name" class="form-label">Promotion Name (English) <span class="text-danger">*</span></label>
+                                    <input type="text" name="name" id="name" class="form-control" value="{{ old('name', isset($promotion) ? $promotion->name : '') }}" required placeholder="e.g. Summer Sale 2026">
+                                </div>
+                                <div class="col-md-6 mb-3">
+                                    <label for="name_ar" class="form-label">Promotion Name (Arabic) / اسم العرض</label>
+                                    <input type="text" name="name_ar" id="name_ar" dir="rtl" class="form-control" value="{{ old('name_ar', isset($promotion) ? $promotion->name_ar : '') }}" placeholder="مثال: عروض الصيف 2026">
+                                </div>
                             </div>
 
                             <div class="mb-3">
@@ -35,9 +41,28 @@
                                 @endif
                             </div>
 
-                            <div class="mb-3">
-                                <label for="description" class="form-label">Description</label>
-                                <textarea name="description" id="description" class="form-control">{{ old('description', isset($promotion) ? $promotion->description : '') }}</textarea>
+                            <div class="row">
+                                <div class="col-md-6 mb-3">
+                                    <label for="description" class="form-label">Description (English)</label>
+                                    <textarea name="description" id="description" rows="3" class="form-control" placeholder="Promotion description in English">{{ old('description', isset($promotion) ? $promotion->description : '') }}</textarea>
+                                </div>
+                                <div class="col-md-6 mb-3">
+                                    <label for="description_ar" class="form-label">Description (Arabic) / وصف العرض</label>
+                                    <textarea name="description_ar" id="description_ar" rows="3" dir="rtl" class="form-control" placeholder="وصف العرض باللغة العربية">{{ old('description_ar', isset($promotion) ? $promotion->description_ar : '') }}</textarea>
+                                </div>
+                            </div>
+
+                            <div class="row">
+                                <div class="col-md-6 mb-3">
+                                    <label for="image" class="form-label">Promotion Banner (English)</label>
+                                    {!! Form::mediaImage('image', old('image', isset($promotion) ? $promotion->image : null)) !!}
+                                    <div class="form-text text-muted">English banner image via Media Gallery. Recommended ratio: ~21:7 (or 16:9).</div>
+                                </div>
+                                <div class="col-md-6 mb-3">
+                                    <label for="image_ar" class="form-label">Promotion Banner (Arabic) / بانر العرض بالعربي</label>
+                                    {!! Form::mediaImage('image_ar', old('image_ar', isset($promotion) ? $promotion->image_ar : null)) !!}
+                                    <div class="form-text text-muted">Arabic banner image via Media Gallery (optional; falls back to English if empty).</div>
+                                </div>
                             </div>
 
                             <div class="mb-3">
@@ -1080,6 +1105,35 @@ if (promotionType === 'coupon') {
             `;
             table.appendChild(row);
         }
+
+        $(document).ready(function() {
+            // Ensure media picker always triggers Botble modal popup (rvMedia) instead of PC file dialog
+            $(document).find('.image-box [data-bb-toggle="image-picker-choose"]').each(function() {
+                var $el = $(this);
+                $el.attr('data-target', 'popup');
+                $el.closest('.image-box').find('.media-image-input').remove();
+                if (typeof $.fn.rvMedia !== 'undefined' && !$el.data('rv-media-initialized')) {
+                    $el.data('rv-media-initialized', true);
+                    $el.rvMedia({
+                        multiple: false,
+                        filter: "image",
+                        view_in: "all_media",
+                        onSelectFiles: function(files, triggerEl) {
+                            var first = (files && files.length) ? files[0] : null;
+                            if (!first) return;
+                            var box = triggerEl.closest('.image-box');
+                            var allowThumb = triggerEl.data('allow-thumb');
+                            box.find('.image-data').val(first.url).trigger('change');
+                            box.find('.preview-image').attr('src', allowThumb && first.thumb ? first.thumb : first.full_url);
+                            box.find('[data-bb-toggle="image-picker-remove"]').show();
+                            box.find('.preview-image').removeClass('default-image');
+                            box.find('.preview-image-wrapper').show();
+                            document.dispatchEvent(new CustomEvent("core-insert-media", { detail: { files: files, element: triggerEl } }));
+                        }
+                    });
+                }
+            });
+        });
     </script>
 @endsection
 

@@ -10,8 +10,8 @@ use App\Http\Controllers\Api\TabbyCronController;
 use App\Http\Controllers\Api\ProductReviewController as ApiProductReviewController;
 use App\Http\Controllers\Api\TrackerController;
 
-// Standalone Tracker Collection Endpoint (No Auth, No Custom Logging Middleware, 20 req/min rate limit)
-Route::post('/tracker/collect', [TrackerController::class, 'collect'])->middleware('throttle:20,1');
+// Standalone Tracker Collection Endpoint (No Auth, No Custom Logging Middleware, 120 req/min rate limit)
+Route::post('/tracker/collect', [TrackerController::class, 'collect'])->middleware('throttle:120,1');
 
 /*
 |--------------------------------------------------------------------------
@@ -42,6 +42,10 @@ Route::middleware('customLogs')->group(function () {
     Route::get('/freeGiftProducts', [ProductController::class, 'freeGiftProducts']);
 
     Route::get('/bogoProducts', [ProductController::class, 'bogoProducts']);
+
+    Route::get('/specialOffers', [ProductController::class, 'specialOffers']);
+
+    Route::get('/getBestSelling', [ProductController::class, 'getBestSellingStructured']);
 
     // Product Category Routes
     Route::withoutMiddleware('customLogs')->post('/productCategories', [ProductCategoryController::class, 'getProductCategories']);

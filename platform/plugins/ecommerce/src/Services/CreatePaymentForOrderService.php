@@ -640,6 +640,103 @@ class CreatePaymentForOrderService
                 'order_id' => $order->getKey(),
                 'user_id' => !$customerId ? $user->getKey() : $customerId,
             ]);
+
+            // =========================================================================
+            // Server-Side Purchase Event Fallback (Guarantees 100% Tracking Coverage)
+            // =========================================================================
+            try {
+                $orderId = $order->code;
+                $cleanOrderId = ltrim($orderId, '#');
+
+                // Check if already tracked by frontend client
+                $existingTrackerEvent = \App\Models\TrackerEvent::where('event_name', 'purchase')
+                    ->where(function ($q) use ($orderId, $cleanOrderId) {
+                        $q->where('event_data', 'LIKE', '%"order_id":"' . $orderId . '"%')
+                          ->orWhere('event_data', 'LIKE', '%"order_id":"#' . $cleanOrderId . '"%')
+                          ->orWhere('event_data', 'LIKE', '%"order_id":"' . $cleanOrderId . '"%');
+                    })
+                    ->first();
+
+                if (!$existingTrackerEvent) {
+                    // Extract phone number from shipping address or customer
+                    $rawPhone = $shipping_data->phone ?? null;
+                    $cleanPhone = $rawPhone ? preg_replace('/[^\d]/', '', $rawPhone) : null;
+                    if ($cleanPhone && strlen($cleanPhone) > 20) {
+                        $cleanPhone = substr($cleanPhone, 0, 20);
+                    }
+
+                    // Look up recent session / visitor by customer phone or customer ID
+                    $recentSession = null;
+                    if ($cleanPhone) {
+                        $phoneSuffix = strlen($cleanPhone) > 9 ? substr($cleanPhone, -9) : $cleanPhone;
+                        $recentSession = \App\Models\TrackerEvent::where('created_at', '>=', \Carbon\Carbon::parse($order->created_at)->subHours(24))
+                            ->where(function ($q) use ($cleanPhone, $phoneSuffix) {
+                                $q->where('customer_phone', $cleanPhone)
+                                  ->orWhere('customer_phone', 'LIKE', '%' . $phoneSuffix)
+                                  ->orWhere('event_data', 'LIKE', '%' . $phoneSuffix . '%');
+                            })
+                            ->orderBy('id', 'desc')
+                            ->first();
+                    }
+
+                    if (!$recentSession && $order->user_id) {
+                        $recentSession = \App\Models\TrackerEvent::where('customer_id', $order->user_id)
+                            ->where('created_at', '>=', \Carbon\Carbon::parse($order->created_at)->subHours(24))
+                            ->orderBy('id', 'desc')
+                            ->first();
+                    }
+
+                    // Prepare items payload
+                    $items = [];
+                    foreach ($order_products as $op) {
+                        $items[] = [
+                            'product_id'   => (string)$op->product_id,
+                            'product_name' => $op->product_name ?? '',
+                            'price'        => floatval($op->price),
+                            'quantity'     => intval($op->qty ?? 1),
+                        ];
+                    }
+
+                    $eventData = [
+                        'order_id'       => $order->code,
+                        'total'          => floatval($order->amount),
+                        'revenue'        => floatval($order->amount),
+                        'payment_type'   => $paymentMethod,
+                        'customer_phone' => $rawPhone,
+                        'customer_email' => $shipping_data->email ?? null,
+                        'items'          => $items,
+                        'source'         => 'server_webhook_fallback'
+                    ];
+
+                    \App\Models\TrackerEvent::create([
+                        'event_name'     => 'purchase',
+                        'event_data'     => $eventData,
+                        'session_id'     => $recentSession ? $recentSession->session_id : ('srv_' . \Illuminate\Support\Str::random(28)),
+                        'visitor_id'     => $recentSession ? $recentSession->visitor_id : ('srv_' . \Illuminate\Support\Str::random(28)),
+                        'customer_id'    => $order->user_id ? intval($order->user_id) : null,
+                        'customer_phone' => $cleanPhone,
+                        'page_url'       => $recentSession ? $recentSession->page_url : 'https://ksa.ahmedalmaghribi.com/shop-order-payment-complete',
+                        'referrer'       => $recentSession ? $recentSession->referrer : null,
+                        'utm_source'     => $recentSession ? $recentSession->utm_source : null,
+                        'utm_medium'     => $recentSession ? $recentSession->utm_medium : null,
+                        'utm_campaign'   => $recentSession ? $recentSession->utm_campaign : null,
+                        'utm_term'       => $recentSession ? $recentSession->utm_term : null,
+                        'utm_content'    => $recentSession ? $recentSession->utm_content : null,
+                        'device_type'    => $recentSession ? $recentSession->device_type : 'mobile',
+                        'browser'        => $recentSession ? $recentSession->browser : null,
+                        'os'             => $recentSession ? $recentSession->os : null,
+                        'country'        => 'SA',
+                        'city'           => $shipping_data->city ?? ($recentSession ? $recentSession->city : 'Riyadh'),
+                        'currency'       => 'SAR',
+                        'revenue'        => floatval($order->amount),
+                        'created_at'     => $order->created_at ?? \Carbon\Carbon::now(),
+                    ]);
+
+                    \Log::info("Tracker Fallback: Purchase recorded on server for order {$order->code}");
+                }
+            } catch (\Exception $e) {
+                \Log::error("Tracker Server Fallback Error on Order {$order->code}: " . $e->getMessage());
+            }
         }
     }
 }

@@ -23,6 +23,9 @@ return new class extends Migration
 
             // Covers: Attribution first-touch lookups and visitor journey chronological retrieval
             $table->index(['visitor_id', 'created_at', 'id'], 'idx_visitor_date_id');
+
+            // Covers: Logged-in customer lookups
+            $table->index(['customer_id', 'created_at'], 'idx_customer_created');
         });
     }
 
@@ -36,6 +39,7 @@ return new class extends Migration
             $table->dropIndex('idx_event_date_revenue');
             $table->dropIndex('idx_date_event_session');
             $table->dropIndex('idx_visitor_date_id');
+            $table->dropIndex('idx_customer_created');
         });
     }
 };

@@ -63,6 +63,30 @@ return [
     ],
 
     /**
+     * Promotions
+     */
+    [
+        'name' => 'Promotions',
+        'flag' => 'promotions.index',
+        'parent_flag' => 'plugins.ecommerce',
+    ],
+    [
+        'name' => 'Create',
+        'flag' => 'promotions.create',
+        'parent_flag' => 'promotions.index',
+    ],
+    [
+        'name' => 'Edit',
+        'flag' => 'promotions.edit',
+        'parent_flag' => 'promotions.index',
+    ],
+    [
+        'name' => 'Delete',
+        'flag' => 'promotions.destroy',
+        'parent_flag' => 'promotions.index',
+    ],
+
+    /**
      * Product Prices
      */
     [
@@ -586,6 +610,11 @@ return [
     [
         'name' => 'View Visitor Journey',
         'flag' => 'analytics.visitor-journey',
+        'parent_flag' => 'analytics.dashboard',
+    ],
+    [
+        'name' => 'Send Cart Recovery',
+        'flag' => 'analytics.recovery',
         'parent_flag' => 'analytics.dashboard',
     ],
 ];

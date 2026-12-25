@@ -24,6 +24,7 @@ class PostRequest extends Request
             'status' => Rule::in(BaseStatusEnum::values()),
             'is_featured' => [new OnOffRule()],
             'image' => ['nullable', 'string', new MediaImageRule()],
+            'link' => ['nullable', 'string', 'max:500'],
         ];
 
         $postFormats = PostFormat::getPostFormats(true);

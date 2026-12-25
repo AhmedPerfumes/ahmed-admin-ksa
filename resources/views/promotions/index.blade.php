@@ -7,10 +7,14 @@
             <div class="d-flex justify-content-between align-items-center mb-3">
                 <h1 class="h4">Promotions List</h1>
                 <div>
-                    <a href="{{ route('promotions.create') }}" class="btn btn-success">Create Promotion</a>
-                    <button type="submit" form="bulkDeleteForm" class="btn btn-danger ms-2" id="bulkDeleteBtn" disabled>
-                        Delete Selected
-                    </button>
+                    @if (Auth::user()->hasPermission('promotions.create'))
+                        <a href="{{ route('promotions.create') }}" class="btn btn-success">Create Promotion</a>
+                    @endif
+                    @if (Auth::user()->hasPermission('promotions.destroy'))
+                        <button type="submit" form="bulkDeleteForm" class="btn btn-danger ms-2" id="bulkDeleteBtn" disabled>
+                            Delete Selected
+                        </button>
+                    @endif
                 </div>
             </div>
 
@@ -27,6 +31,7 @@
                                 <thead>
                                     <tr>
                                         <th><input type="checkbox" id="selectAll"></th>
+                                        <th>Image</th>
                                         <th>Name</th>
                                         <th>Type</th>
                                         <th>Start Date</th>
@@ -47,7 +52,19 @@
                                             <td>
                                                 <input type="checkbox" name="ids[]" value="{{ $promotion->id }}" class="selectItem">
                                             </td>
-                                            <td>{{ $promotion->name ?? 'N/A' }}</td>
+                                            <td style="vertical-align: middle;">
+                                                @if($promotion->image)
+                                                    <img src="{{ RvMedia::getImageUrl($promotion->image, 'thumb', false, RvMedia::getDefaultImage()) }}" alt="{{ $promotion->name }}" style="width: 64px; height: 38px; object-fit: cover; border-radius: 4px; border: 1px solid #dee2e6;">
+                                                @else
+                                                    <span class="badge bg-light text-secondary border">No Image</span>
+                                                @endif
+                                            </td>
+                                            <td>
+                                                <div class="fw-semibold">{{ $promotion->name ?? 'N/A' }}</div>
+                                                @if($promotion->name_ar)
+                                                    <small class="text-muted d-block" dir="rtl">{{ $promotion->name_ar }}</small>
+                                                @endif
+                                            </td>
                                             <td>{{ ucfirst($promotion->type ?? 'N/A') }}</td>
                                             <td>{{ $promotion->start_date ? \Carbon\Carbon::parse($promotion->start_date)->format('Y-m-d') : 'N/A' }}</td>
                                             <td>{{ $promotion->end_date ? \Carbon\Carbon::parse($promotion->end_date)->format('Y-m-d') : 'N/A' }}</td>
@@ -172,10 +189,14 @@
                                             </td>
 
                                             <td>
-                                                <a href="{{ route('promotions.edit', $promotion) }}" class="btn btn-primary btn-sm mb-1">Edit</a>
-                                                <button type="button" class="btn btn-danger btn-sm mb-1 deletePromotion" data-id="{{ $promotion->id }}">
-                                                    Delete
-                                                </button>
+                                                @if (Auth::user()->hasPermission('promotions.edit'))
+                                                    <a href="{{ route('promotions.edit', $promotion) }}" class="btn btn-primary btn-sm mb-1">Edit</a>
+                                                @endif
+                                                @if (Auth::user()->hasPermission('promotions.destroy'))
+                                                    <button type="button" class="btn btn-danger btn-sm mb-1 deletePromotion" data-id="{{ $promotion->id }}">
+                                                        Delete
+                                                    </button>
+                                                @endif
                                             </td>
 
                                             <td>

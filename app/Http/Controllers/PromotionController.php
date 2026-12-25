@@ -18,6 +18,7 @@ use App\Models\CashbackProduct;
 use App\Models\CashbackCustomer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Botble\Ecommerce\Models\Product;
 use Botble\Ecommerce\Models\Customer;
@@ -105,8 +106,12 @@ class PromotionController extends Controller
 
         $request->validate([
             'name' => 'required|string|max:255',
+            'name_ar' => 'nullable|string|max:255',
             'type' => ['required', Rule::in(['bogo', 'buy_x_get_y', 'discount', 'coupon', 'foc', 'cashback'])],
             'description' => 'nullable|string',
+            'description_ar' => 'nullable|string',
+            'image' => 'nullable',
+            'image_ar' => 'nullable',
             'start_date' => 'required|date',
             'end_date' => 'required|date|after_or_equal:start_date',
         ]);
@@ -114,10 +119,28 @@ class PromotionController extends Controller
         try {
             DB::beginTransaction();
 
+            $imagePath = null;
+            if ($request->hasFile('image')) {
+                $imagePath = $request->file('image')->store('promotions', 'public');
+            } elseif ($request->filled('image')) {
+                $imagePath = $request->input('image');
+            }
+
+            $imageArPath = null;
+            if ($request->hasFile('image_ar')) {
+                $imageArPath = $request->file('image_ar')->store('promotions', 'public');
+            } elseif ($request->filled('image_ar')) {
+                $imageArPath = $request->input('image_ar');
+            }
+
             $promotion = Promotion::create([
                 'name' => $request->name,
+                'name_ar' => $request->name_ar,
                 'type' => $request->type,
                 'description' => $request->description,
+                'description_ar' => $request->description_ar,
+                'image' => $imagePath,
+                'image_ar' => $imageArPath,
                 'start_date' => Carbon::parse($request->start_date)->startOfDay(),
                 'end_date' => Carbon::parse($request->end_date)->endOfDay(),
             ]);
@@ -179,8 +202,12 @@ class PromotionController extends Controller
 
         $request->validate([
             'name' => 'required|string|max:255',
+            'name_ar' => 'nullable|string|max:255',
             'type' => ['required', Rule::in(['bogo', 'buy_x_get_y', 'discount', 'coupon', 'foc', 'cashback'])],
             'description' => 'nullable|string',
+            'description_ar' => 'nullable|string',
+            'image' => 'nullable',
+            'image_ar' => 'nullable',
             'start_date' => 'required|date',
             'end_date' => 'required|date|after_or_equal:start_date',
         ]);
@@ -191,14 +218,36 @@ class PromotionController extends Controller
             $oldType = $promotion->type;
             $newType = $request->input('type', $oldType);
 
-            // Update base fields
-            $promotion->update([
+            $updateData = [
                 'name' => $request->name,
+                'name_ar' => $request->name_ar,
                 'type' => $newType,
                 'description' => $request->description,
+                'description_ar' => $request->description_ar,
                 'start_date' => Carbon::parse($request->start_date)->startOfDay(),
                 'end_date' => Carbon::parse($request->end_date)->endOfDay(),
-            ]);
+            ];
+
+            if ($request->hasFile('image')) {
+                if ($promotion->image && Storage::disk('public')->exists($promotion->image)) {
+                    Storage::disk('public')->delete($promotion->image);
+                }
+                $updateData['image'] = $request->file('image')->store('promotions', 'public');
+            } else {
+                $updateData['image'] = $request->input('image') ?: null;
+            }
+
+            if ($request->hasFile('image_ar')) {
+                if ($promotion->image_ar && Storage::disk('public')->exists($promotion->image_ar)) {
+                    Storage::disk('public')->delete($promotion->image_ar);
+                }
+                $updateData['image_ar'] = $request->file('image_ar')->store('promotions', 'public');
+            } else {
+                $updateData['image_ar'] = $request->input('image_ar') ?: null;
+            }
+
+            // Update base fields
+            $promotion->update($updateData);
 
             // Clear existing rules for previous type
             $this->clearPromotionRules($promotion->id, $oldType);

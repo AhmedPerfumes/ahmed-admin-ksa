@@ -38,7 +38,7 @@ class BlogController extends Controller
         ->join('post_categories', 'post_categories.post_id', '=', 'posts.id', 'left')
         ->join('categories', 'categories.id', '=', 'post_categories.category_id', 'left')
         ->join('slugs', 'posts.id', '=', 'slugs.reference_id', 'left')
-        ->select('posts.id', 'posts.name', 'posts.content', 'posts.image', 'posts.created_at', 'categories.name as category_name')
+        ->select('posts.id', 'posts.name', 'posts.description', 'posts.content', 'posts.image', 'posts.link', 'posts.created_at', 'categories.name as category_name')
         ->where('posts.status', 'published')
         ->where('categories.status', 'published')
         // ->where(DB::raw("REGEXP_REPLACE(REPLACE(REPLACE(posts.name, '&amp;', '&'), '&', ' '),'[^a-zA-Z0-9-]', '')"), '=', implode('', explode(' ', $blog)))

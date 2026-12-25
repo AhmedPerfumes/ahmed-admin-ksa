@@ -907,6 +907,26 @@ class ProductController extends Controller
                             }
                 }
             }
+
+            $allCategoryProds = [];
+            if ($productCategory && isset($productCategory->productSubCategories) && count($productCategory->productSubCategories) > 0) {
+                unset($productCategory->products);
+                foreach ($productCategory->productSubCategories as $sub) {
+                    if (isset($sub->products)) {
+                        foreach ($sub->products as $p) {
+                            $allCategoryProds[] = $p;
+                        }
+                    }
+                }
+            } elseif ($productCategory && isset($productCategory->products)) {
+                foreach ($productCategory->products as $p) {
+                    $allCategoryProds[] = $p;
+                }
+            }
+            if (!empty($allCategoryProds)) {
+                $this->attachBogoToProducts($allCategoryProds);
+            }
+
             return response()->json($productCategory);
         } else {
             // $prod = DB::table('ec_product_category_product')
@@ -1293,7 +1313,11 @@ class ProductController extends Controller
                     // If the main product has no family, return an empty array for consistency.
                     $prod->item_family = [];
                 }
-            return response()->json($prod);
+            if ($prod) {
+            $this->attachBogoToProducts($prod);
+        }
+
+        return response()->json($prod);
         }
     }
 
@@ -1603,6 +1627,10 @@ class ProductController extends Controller
             }
         }
 
+        if ($prod) {
+            $this->attachBogoToProducts($prod);
+        }
+
         return response()->json($prod);
     }
 
@@ -1773,6 +1801,10 @@ class ProductController extends Controller
             ->where('reference_type', 'Botble\Ecommerce\Models\Product')
             ->first();
             // print_r($prod);die();
+        if ($prod) {
+            $this->attachBogoToProducts($prod);
+        }
+
         return response()->json($prod);
     }
      public function getSearchSuggestions(Request $request)
@@ -2116,5 +2148,834 @@ class ProductController extends Controller
         return 'least_expensive';
     }
 
-   
+    public function specialOffers(Request $request)
+    {
+        try {
+            $now = \Carbon\Carbon::now();
+
+            // Fetch active promotions that have not been deleted and are currently active
+            $activePromotions = Promotion::where('isDeleted', false)
+                ->where('start_date', '<=', $now)
+                ->where('end_date', '>=', $now)
+                ->with([
+                    'discountRules.individualRules',
+                    'discountRules.products',
+                    'buyXGetYRules.products',
+                    'focRules.products',
+                ])
+                ->orderBy('start_date', 'desc')
+                ->get();
+
+            $discountPromotions = [];
+            $buyXGetYPromotions = [];
+
+            foreach ($activePromotions as $promotion) {
+                if ($promotion->type === 'discount') {
+                    $productIds = [];
+                    $individualDiscountMap = [];
+                    $groupPercentage = null;
+
+                    if ($promotion->discountRules) {
+                        foreach ($promotion->discountRules as $rule) {
+                            if ($rule->apply_to === 'individual') {
+                                if ($rule->individualRules) {
+                                    foreach ($rule->individualRules as $ind) {
+                                        $productIds[] = $ind->product_id;
+                                        $individualDiscountMap[$ind->product_id] = $ind;
+                                    }
+                                }
+                            } elseif ($rule->apply_to === 'group') {
+                                $groupPercentage = $rule->percentage;
+                                if ($rule->products) {
+                                    foreach ($rule->products as $p) {
+                                        $productIds[] = $p->product_id;
+                                    }
+                                }
+                            } elseif ($rule->apply_to === 'all') {
+                                $groupPercentage = $rule->percentage;
+                                $allIds = DB::table('ec_products')->where('status', 'published')->pluck('id')->toArray();
+                                $productIds = array_merge($productIds, $allIds);
+                            }
+                        }
+                    }
+
+                    $productIds = array_values(array_unique(array_filter($productIds)));
+                    if (empty($productIds)) {
+                        continue;
+                    }
+
+                    $products = $this->fetchProductsWithDetails($productIds);
+
+                    $promoProducts = [];
+                    foreach ($products as $val) {
+                        $discountObj = null;
+                        if (isset($individualDiscountMap[$val->product_id])) {
+                            $ind = $individualDiscountMap[$val->product_id];
+                            $discountObj = (object) [
+                                'value' => (int) $ind->value,
+                                'discount_type' => $ind->discount_type,
+                                'final_price' => $ind->final_price ? (float) $ind->final_price : null,
+                                'product_price' => $ind->product_price ? (float) $ind->product_price : (float) $val->price,
+                                'discount_amount' => $ind->discount_amount ? (float) $ind->discount_amount : null,
+                                'start_date' => $promotion->start_date ? $promotion->start_date->format('Y-m-d H:i:s') : null,
+                                'end_date' => $promotion->end_date ? $promotion->end_date->format('Y-m-d H:i:s') : null,
+                            ];
+                        } elseif ($groupPercentage !== null) {
+                            $pct = (float) $groupPercentage;
+                            $basePrice = (float) $val->price;
+                            $finalPrice = round($basePrice - ($basePrice * $pct / 100), 2);
+                            $discountAmount = round($basePrice * $pct / 100, 2);
+                            $discountObj = (object) [
+                                'value' => (int) $pct,
+                                'discount_type' => 'percent',
+                                'final_price' => $finalPrice,
+                                'product_price' => $basePrice,
+                                'discount_amount' => $discountAmount,
+                                'start_date' => $promotion->start_date ? $promotion->start_date->format('Y-m-d H:i:s') : null,
+                                'end_date' => $promotion->end_date ? $promotion->end_date->format('Y-m-d H:i:s') : null,
+                            ];
+                        }
+
+                        $val->discount = $discountObj;
+                        $promoProducts[] = $val;
+                    }
+
+                    if (!empty($promoProducts)) {
+                        $discountPromotions[] = [
+                            'id' => $promotion->id,
+                            'name' => $promotion->name,
+                            'name_ar' => $promotion->name_ar,
+                            'type' => 'discount',
+                            'description' => $promotion->description,
+                            'description_ar' => $promotion->description_ar,
+                            'image' => $promotion->image,
+                            'image_ar' => $promotion->image_ar,
+                            'start_date' => $promotion->start_date ? $promotion->start_date->format('Y-m-d H:i:s') : null,
+                            'end_date' => $promotion->end_date ? $promotion->end_date->format('Y-m-d H:i:s') : null,
+                            'products' => $promoProducts,
+                        ];
+                    }
+                } elseif ($promotion->type === 'buy_x_get_y' || $promotion->type === 'bogo') {
+                    $buyQty = 1;
+                    $getQty = 1;
+                    $buyProductIds = [];
+                    $freeProductIds = [];
+
+                    if ($promotion->buyXGetYRules) {
+                        foreach ($promotion->buyXGetYRules as $rule) {
+                            $buyQty = $rule->buy_quantity ?? 1;
+                            $getQty = $rule->get_quantity ?? 1;
+                            if ($rule->products) {
+                                foreach ($rule->products as $p) {
+                                    if ($p->type === 'free') {
+                                        $freeProductIds[] = $p->product_id;
+                                    } else {
+                                        $buyProductIds[] = $p->product_id;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    $allBogoProductIds = array_values(array_unique(array_filter(array_merge($buyProductIds, $freeProductIds))));
+                    if (empty($allBogoProductIds)) {
+                        continue;
+                    }
+
+                    $bogoProducts = $this->fetchProductsWithDetails($allBogoProductIds);
+
+                    $badgeText = ($buyQty == 1 && $getQty == 1) ? "BUY 1 GET 1 FREE" : "BUY {$buyQty} GET {$getQty} FREE";
+                    $badgeTextAr = ($buyQty == 1 && $getQty == 1) ? "اشتري 1 واحصل على 1 مجاناً" : "اشتري {$buyQty} واحصل على {$getQty} مجاناً";
+
+                    // Add bogo badge and type info
+                    foreach ($bogoProducts as $bp) {
+                        $bp->is_bogo = true;
+                        $bp->bogo_deal = "Buy {$buyQty} Get {$getQty} Free";
+                        $bp->bogo_deal_ar = "اشتري {$buyQty} واحصل على {$getQty} مجاناً";
+                        $bp->discount = null;
+                        $bp->buy_x_get_y = (object) [
+                            'promotion_id' => $promotion->id,
+                            'name' => $promotion->name,
+                            'name_ar' => $promotion->name_ar,
+                            'buy_quantity' => $buyQty,
+                            'get_quantity' => $getQty,
+                            'badge_text' => $badgeText,
+                            'badge_text_ar' => $badgeTextAr,
+                        ];
+                    }
+
+                    $buyXGetYPromotions[] = [
+                        'id' => $promotion->id,
+                        'name' => $promotion->name,
+                        'name_ar' => $promotion->name_ar,
+                        'type' => 'buy_x_get_y',
+                        'description' => $promotion->description,
+                        'description_ar' => $promotion->description_ar,
+                        'image' => $promotion->image,
+                        'image_ar' => $promotion->image_ar,
+                        'buy_quantity' => $buyQty,
+                        'get_quantity' => $getQty,
+                        'badge_text' => $badgeText,
+                        'badge_text_ar' => $badgeTextAr,
+                        'start_date' => $promotion->start_date ? $promotion->start_date->format('Y-m-d H:i:s') : null,
+                        'end_date' => $promotion->end_date ? $promotion->end_date->format('Y-m-d H:i:s') : null,
+                        'products' => $bogoProducts,
+                    ];
+                }
+            }
+
+            return response()->json([
+                'success' => true,
+                'discounts' => $discountPromotions,
+                'buy_x_get_y' => $buyXGetYPromotions,
+                'promotions' => array_merge($discountPromotions, $buyXGetYPromotions),
+            ], 200);
+        } catch (\Exception $e) {
+            \Log::error('Error fetching Special Offers: ' . $e->getMessage(), ['trace' => $e->getTraceAsString()]);
+            return response()->json([
+                'success' => false,
+                'error' => 'Failed to fetch special offers',
+                'message' => $e->getMessage(),
+                'discounts' => [],
+                'buy_x_get_y' => [],
+                'promotions' => [],
+            ], 500);
+        }
+    }
+     private function fetchProductsWithDetails(array $productIds)
+    {
+        $products = DB::table('ec_product_category_product')
+            ->select(
+                DB::raw('CAST(ec_products.price AS DECIMAL(8,2)) as price'),
+                'ec_products.id as product_id',
+                'ec_products.name as product_name',
+                'ec_products.name_ar as product_name_ar',
+                'ec_product_categories.id as category_id',
+                'ec_product_categories.name as category_name',
+                'ec_products.image',
+                'ec_products.images',
+                'ec_product_collections.name as collection_name',
+                'ec_products.description',
+                'ec_products.quantity as product_qty',
+                'ec_product_labels.name as label_name',
+                'ec_product_labels.color as label_color',
+                'ec_products.sale_price',
+                'ec_products.maximum_order_quantity',
+            )
+            ->join('ec_products', 'ec_product_category_product.product_id', '=', 'ec_products.id')
+            ->leftJoin('ec_product_categories', 'ec_product_category_product.category_id', '=', 'ec_product_categories.id')
+            ->leftJoin('ec_product_collection_products', 'ec_product_collection_products.product_id', '=', 'ec_products.id')
+            ->leftJoin('ec_product_collections', 'ec_product_collection_products.product_collection_id', '=', 'ec_product_collections.id')
+            ->leftJoin('ec_product_label_products', 'ec_product_label_products.product_id', '=', 'ec_products.id')
+            ->leftJoin('ec_product_labels', 'ec_product_label_products.product_label_id', '=', 'ec_product_labels.id')
+            ->whereIn('ec_products.id', $productIds)
+            ->where('ec_products.status', 'published')
+            ->where('ec_product_categories.status', 'published')
+            ->where('ec_product_categories.parent_id', 0)
+            ->get();
+
+        $foundProductIds = $products->pluck('product_id')->toArray();
+        $missingProductIds = array_diff($productIds, $foundProductIds);
+
+        if (!empty($missingProductIds)) {
+            $missingProducts = DB::table('ec_products')
+                ->select(
+                    DB::raw('CAST(ec_products.price AS DECIMAL(8,2)) as price'),
+                    'ec_products.id as product_id',
+                    'ec_products.name as product_name',
+                    'ec_products.name_ar as product_name_ar',
+                    'ec_products.image',
+                    'ec_products.images',
+                    'ec_products.description',
+                    'ec_products.quantity as product_qty',
+                    'ec_products.sale_price'
+                )
+                ->whereIn('ec_products.id', $missingProductIds)
+                ->where('ec_products.status', 'published')
+                ->get();
+
+            foreach ($missingProducts as $mp) {
+                $cat = DB::table('ec_product_categories')
+                    ->select('ec_product_categories.id as category_id', 'ec_product_categories.name as category_name')
+                    ->join('ec_product_category_product', 'ec_product_category_product.category_id', '=', 'ec_product_categories.id')
+                    ->where('ec_product_category_product.product_id', $mp->product_id)
+                    ->where('ec_product_categories.parent_id', 0)
+                    ->first();
+
+                $mp->category_id = $cat ? $cat->category_id : null;
+                $mp->category_name = $cat ? $cat->category_name : 'Perfumes';
+                $mp->collection_name = null;
+                $mp->label_name = null;
+                $mp->label_color = null;
+
+                $products->push($mp);
+            }
+        }
+
+        $products = $products->unique('product_id')->values();
+
+        foreach ($products as $val) {
+            $val->subcategory = DB::table('ec_product_categories')
+                ->select('name as subcategory_name')
+                ->join('ec_product_category_product', 'ec_product_category_product.category_id', '=', 'ec_product_categories.id')
+                ->where('product_id', $val->product_id)
+                ->where('ec_product_categories.parent_id', '!=', 0)
+                ->first();
+        }
+
+        return $products;
+    }
+
+    public function getBestSellingStructured(Request $request)
+    {
+        $responseStructure = \Illuminate\Support\Facades\Cache::remember('api_best_selling_structured', 3600, function () {
+            // 1. Fetch all published parent categories
+            $categories = DB::table('ec_product_categories')
+                ->where('parent_id', 0)
+                ->where('status', 'published')
+                ->select('id', 'name')
+                ->get();
+
+            $responseStructure = [
+                'all' => [],
+            ];
+
+            $allCollectedProducts = [];
+            $categoryProductsMap = [];
+
+            // 2. Fetch Top 10 Best Selling for this Category (sales already calculated in join)
+            foreach ($categories as $category) {
+                $products = $this->queryBestSellingByCategory($category->id, 10);
+                $categoryProductsMap[$category->name] = $products;
+
+                foreach ($products as $p) {
+                    $allCollectedProducts[] = $p;
+                }
+            }
+
+            // 3. Fetch Auric directly from the database
+            $auric = $this->fetchAuricProduct();
+            if ($auric) {
+                $allCollectedProducts[] = $auric;
+            }
+
+            // 4. Batch Hydrate ALL products in a single pass (eliminates N+1 queries)
+            $this->hydrateProductsInBatch($allCollectedProducts);
+
+            // 5. Build category arrays
+            foreach ($categories as $category) {
+                $prods = $categoryProductsMap[$category->name];
+                $responseStructure[$category->name] = $prods->toArray();
+
+                // Top 2 to 'all' key
+                $topTwo = $prods->slice(0, 2)->toArray();
+                $responseStructure['all'] = array_merge($responseStructure['all'], $topTwo);
+            }
+
+            // 6. Pin Oud & Roses Auric as #1 product in Perfumes and 'all'
+            if ($auric) {
+                $auric->sales = 9999999;
+                if (empty($auric->label_name)) {
+                    $auric->label_name = 'New';
+                    $auric->label_color = '#02856e';
+                }
+
+                // Pin to Perfumes
+                foreach ($responseStructure as $catName => &$catItems) {
+                    if (strcasecmp($catName, 'Perfumes') === 0) {
+                        $catItems = array_values(array_filter($catItems, function ($p) use ($auric) {
+                            $pid = is_object($p) ? ($p->product_id ?? null) : ($p['product_id'] ?? null);
+                            return $pid != $auric->product_id;
+                        }));
+                        array_unshift($catItems, (object) $auric);
+                        break;
+                    }
+                }
+                unset($catItems);
+
+                // Pin to 'all'
+                $responseStructure['all'] = array_values(array_filter($responseStructure['all'], function ($p) use ($auric) {
+                    $pid = is_object($p) ? ($p->product_id ?? null) : ($p['product_id'] ?? null);
+                    return $pid != $auric->product_id;
+                }));
+                array_unshift($responseStructure['all'], (object) $auric);
+            }
+
+            return $responseStructure;
+        });
+
+        return response()->json($responseStructure)
+            ->header('Cache-Control', 'public, max-age=3600');
+    }
+
+    private function fetchAuricProduct()
+    {
+        $auric = DB::table('ec_products')
+            ->select(
+                DB::raw('CAST(ec_products.price AS DECIMAL(8,2)) as price'),
+                'ec_products.id as product_id',
+                'ec_products.name as product_name',
+                'ec_products.name_ar as product_name_ar',
+                'ec_products.image',
+                'ec_products.images',
+                'ec_products.description',
+                'ec_products.quantity as product_qty',
+                'ec_products.sale_price',
+                'ec_products.maximum_order_quantity',
+                DB::raw('COALESCE(sales_agg.total_sales, 0) as sales')
+            )
+            ->leftJoin(DB::raw('(SELECT product_id, SUM(qty) as total_sales FROM ec_order_product JOIN ec_orders ON ec_order_product.order_id = ec_orders.id GROUP BY product_id) as sales_agg'), 'sales_agg.product_id', '=', 'ec_products.id')
+            ->where(function ($q) {
+                $q->where('ec_products.id', 372)
+                  ->orWhere('ec_products.name', 'LIKE', '%Auric%');
+            })
+            ->where('ec_products.status', 'published')
+            ->first();
+
+        if (!$auric) {
+            return null;
+        }
+
+        // Find parent category (prefer published parent category with parent_id 0)
+        $category = DB::table('ec_product_category_product')
+            ->join('ec_product_categories', 'ec_product_category_product.category_id', '=', 'ec_product_categories.id')
+            ->where('ec_product_category_product.product_id', $auric->product_id)
+            ->where('ec_product_categories.parent_id', 0)
+            ->select('ec_product_categories.id as category_id', 'ec_product_categories.name as category_name')
+            ->first();
+
+        if (!$category) {
+            $category = DB::table('ec_product_category_product')
+                ->join('ec_product_categories as subcat', 'ec_product_category_product.category_id', '=', 'subcat.id')
+                ->join('ec_product_categories as parent', 'subcat.parent_id', '=', 'parent.id')
+                ->where('ec_product_category_product.product_id', $auric->product_id)
+                ->where('parent.parent_id', 0)
+                ->select('parent.id as category_id', 'parent.name as category_name')
+                ->first();
+        }
+
+        $auric->category_id = $category ? $category->category_id : 1;
+        $auric->category_name = $category ? $category->category_name : 'Perfumes';
+
+        return $auric;
+    }
+
+    private function hydrateProductsInBatch($products)
+    {
+        if (empty($products)) {
+            return;
+        }
+
+        $productIds = [];
+        foreach ($products as $p) {
+            $pid = is_object($p) ? ($p->product_id ?? $p->id ?? null) : ($p['product_id'] ?? $p['id'] ?? null);
+            if ($pid) {
+                $productIds[] = (int) $pid;
+            }
+        }
+        $productIds = array_values(array_unique($productIds));
+        if (empty($productIds)) {
+            return;
+        }
+
+        // 1. Batch Labels (Single query for all products)
+        $labelsByProduct = DB::table('ec_product_label_products')
+            ->select('product_id', 'ec_product_labels.name as label_name', 'ec_product_labels.color as label_color')
+            ->join('ec_product_labels', 'ec_product_label_products.product_label_id', '=', 'ec_product_labels.id')
+            ->whereIn('product_id', $productIds)
+            ->get()
+            ->groupBy('product_id');
+
+        // 2. Batch Tags (Single query for all products)
+        $tagsByProduct = DB::table('ec_product_tag_product')
+            ->select('product_id', 'ec_product_tags.name')
+            ->join('ec_product_tags', 'ec_product_tag_product.tag_id', '=', 'ec_product_tags.id')
+            ->whereIn('product_id', $productIds)
+            ->get()
+            ->groupBy('product_id');
+
+        // 3. Batch Subcategory (Single query for all products)
+        $subcategoriesByProduct = DB::table('ec_product_categories')
+            ->select('ec_product_category_product.product_id', 'ec_product_categories.name as subcategory_name')
+            ->join('ec_product_category_product', 'ec_product_category_product.category_id', '=', 'ec_product_categories.id')
+            ->whereIn('ec_product_category_product.product_id', $productIds)
+            ->where('ec_product_categories.parent_id', '!=', 0)
+            ->get()
+            ->keyBy('product_id');
+
+        // 4. Batch Discounts (Single query with eager-loaded rules)
+        $now = \Carbon\Carbon::now();
+        $activeDiscounts = Promotion::where('type', 'discount')
+            ->where('start_date', '<=', $now)
+            ->where('end_date', '>=', $now)
+            ->with([
+                'discountRules.individualRules' => function ($q) use ($productIds) {
+                    $q->whereIn('product_id', $productIds);
+                },
+                'discountRules.products' => function ($q) use ($productIds) {
+                    $q->whereIn('product_id', $productIds);
+                }
+            ])
+            ->get();
+
+        $individualDiscountMap = [];
+        $groupDiscountMap = [];
+        foreach ($activeDiscounts as $promo) {
+            if (!$promo->discountRules) continue;
+            foreach ($promo->discountRules as $rule) {
+                if ($rule->apply_to === 'individual' && $rule->individualRules) {
+                    foreach ($rule->individualRules as $ind) {
+                        if (!isset($individualDiscountMap[$ind->product_id])) {
+                            $individualDiscountMap[$ind->product_id] = (object) [
+                                'value' => intval($ind->value),
+                                'apply_to' => $rule->apply_to,
+                                'discount_type' => $ind->discount_type,
+                                'final_price' => $ind->final_price,
+                                'start_date' => $promo->start_date ? $promo->start_date->format('Y-m-d H:i:s') : null,
+                                'end_date' => $promo->end_date ? $promo->end_date->format('Y-m-d H:i:s') : null,
+                            ];
+                        }
+                    }
+                } elseif ($rule->apply_to !== 'individual' && $rule->products) {
+                    foreach ($rule->products as $p) {
+                        if (!isset($groupDiscountMap[$p->product_id])) {
+                            $groupDiscountMap[$p->product_id] = (object) [
+                                'value' => intval($rule->percentage),
+                                'apply_to' => $rule->apply_to,
+                                'discount_type' => 'percent',
+                                'start_date' => $promo->start_date ? $promo->start_date->format('Y-m-d H:i:s') : null,
+                                'end_date' => $promo->end_date ? $promo->end_date->format('Y-m-d H:i:s') : null,
+                            ];
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Batch Coupons (Single query with eager-loaded rules)
+        $activeCoupons = Promotion::where('type', 'coupon')
+            ->where('start_date', '<=', $now)
+            ->where('end_date', '>=', $now)
+            ->with([
+                'couponRules.products' => function ($q) use ($productIds) {
+                    $q->whereIn('product_id', $productIds);
+                }
+            ])
+            ->get();
+
+        $couponsByProduct = [];
+        foreach ($activeCoupons as $promotion) {
+            if (!$promotion->couponRules) continue;
+            foreach ($promotion->couponRules as $couponRule) {
+                if ($couponRule->coupon_code && $couponRule->products) {
+                    foreach ($couponRule->products as $cp) {
+                        $couponsByProduct[$cp->product_id][strtolower($couponRule->coupon_code)] = [
+                            'code' => strtolower($couponRule->coupon_code),
+                            'value' => intval($couponRule->percentage),
+                            'start_date' => $promotion->start_date ? $promotion->start_date->format('Y-m-d H:i:s') : null,
+                            'end_date' => $promotion->end_date ? $promotion->end_date->format('Y-m-d H:i:s') : null,
+                        ];
+                    }
+                }
+            }
+        }
+
+        // 5.1 Batch Buy X Get Y (Single query with eager-loaded rules)
+        $activeBogo = Promotion::where('isDeleted', false)
+            ->whereIn('type', ['buy_x_get_y', 'bogo'])
+            ->where('start_date', '<=', $now)
+            ->where('end_date', '>=', $now)
+            ->with([
+                'buyXGetYRules' => function ($q) {
+                    $q->select('id', 'promotion_id', 'buy_quantity', 'get_quantity');
+                },
+                'buyXGetYRules.products' => function ($q) use ($productIds) {
+                    $q->whereIn('product_id', $productIds)
+                      ->select('id', 'rule_id', 'product_id', 'type');
+                }
+            ])
+            ->get();
+
+        $bogoByProduct = [];
+        foreach ($activeBogo as $promo) {
+            if (!$promo->buyXGetYRules) continue;
+            foreach ($promo->buyXGetYRules as $rule) {
+                $buyQty = (int) ($rule->buy_quantity ?? 1);
+                $getQty = (int) ($rule->get_quantity ?? 1);
+                $badgeText = ($buyQty == 1 && $getQty == 1) ? "BUY 1 GET 1 FREE" : "BUY {$buyQty} GET {$getQty} FREE";
+                $badgeTextAr = ($buyQty == 1 && $getQty == 1) ? "اشتري 1 واحصل على 1 مجاناً" : "اشتري {$buyQty} واحصل على {$getQty} مجاناً";
+
+                if ($rule->products) {
+                    foreach ($rule->products as $p) {
+                        if (!isset($bogoByProduct[$p->product_id])) {
+                            $bogoByProduct[$p->product_id] = (object) [
+                                'promotion_id' => $promo->id,
+                                'name' => $promo->name,
+                                'name_ar' => $promo->name_ar,
+                                'buy_quantity' => $buyQty,
+                                'get_quantity' => $getQty,
+                                'badge_text' => $badgeText,
+                                'badge_text_ar' => $badgeTextAr,
+                                'type' => $p->type ?? 'buy',
+                                'start_date' => $promo->start_date ? $promo->start_date->format('Y-m-d H:i:s') : null,
+                                'end_date' => $promo->end_date ? $promo->end_date->format('Y-m-d H:i:s') : null,
+                            ];
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. In-memory assignment for all products (0 database queries)
+        foreach ($products as $val) {
+            $pid = is_object($val) ? ($val->product_id ?? null) : ($val['product_id'] ?? null);
+            if (!$pid) continue;
+
+            $prodLabels = $labelsByProduct->get($pid, collect([]));
+            $val->labels = $prodLabels->values();
+            if ($prodLabels->isNotEmpty()) {
+                $val->label_name = $prodLabels->first()->label_name;
+                $val->label_color = $prodLabels->first()->label_color;
+            } else {
+                $val->label_name = null;
+                $val->label_color = null;
+            }
+
+            $prodTags = $tagsByProduct->get($pid, collect([]));
+            $val->tags = $prodTags->pluck('name')->toArray();
+
+            $val->subcategory = $subcategoriesByProduct->get($pid);
+
+            $val->discount = $individualDiscountMap[$pid] ?? ($groupDiscountMap[$pid] ?? null);
+            $val->buy_x_get_y = $bogoByProduct[$pid] ?? null;
+            $val->coupon = $couponsByProduct[$pid] ?? [];
+        }
+    }
+
+    private function attachBogoToProducts($products)
+    {
+        if (empty($products)) return;
+
+        $items = (is_object($products) && !($products instanceof \Traversable)) ? [$products] : $products;
+
+        $productIds = [];
+        foreach ($items as $val) {
+            $pid = is_object($val) ? ($val->product_id ?? ($val->id ?? null)) : ($val['product_id'] ?? ($val['id'] ?? null));
+            if ($pid) {
+                $productIds[] = (int) $pid;
+            }
+        }
+        $productIds = array_values(array_unique($productIds));
+        if (empty($productIds)) return;
+
+        $now = \Carbon\Carbon::now();
+        $activeBogo = Promotion::where('isDeleted', false)
+            ->whereIn('type', ['buy_x_get_y', 'bogo'])
+            ->where('start_date', '<=', $now)
+            ->where('end_date', '>=', $now)
+            ->with([
+                'buyXGetYRules' => function ($q) {
+                    $q->select('id', 'promotion_id', 'buy_quantity', 'get_quantity');
+                },
+                'buyXGetYRules.products' => function ($q) use ($productIds) {
+                    $q->whereIn('product_id', $productIds)
+                      ->select('id', 'rule_id', 'product_id', 'type');
+                }
+            ])
+            ->get();
+
+        $bogoByProduct = [];
+        foreach ($activeBogo as $promo) {
+            if (!$promo->buyXGetYRules) continue;
+            foreach ($promo->buyXGetYRules as $rule) {
+                $buyQty = (int) ($rule->buy_quantity ?? 1);
+                $getQty = (int) ($rule->get_quantity ?? 1);
+                $badgeText = ($buyQty == 1 && $getQty == 1) ? "BUY 1 GET 1 FREE" : "BUY {$buyQty} GET {$getQty} FREE";
+                $badgeTextAr = ($buyQty == 1 && $getQty == 1) ? "اشتري 1 واحصل على 1 مجاناً" : "اشتري {$buyQty} واحصل على {$getQty} مجاناً";
+
+                if ($rule->products) {
+                    foreach ($rule->products as $p) {
+                        if (!isset($bogoByProduct[$p->product_id])) {
+                            $bogoByProduct[$p->product_id] = (object) [
+                                'promotion_id' => $promo->id,
+                                'name' => $promo->name,
+                                'name_ar' => $promo->name_ar,
+                                'buy_quantity' => $buyQty,
+                                'get_quantity' => $getQty,
+                                'badge_text' => $badgeText,
+                                'badge_text_ar' => $badgeTextAr,
+                                'type' => $p->type ?? 'buy',
+                                'start_date' => $promo->start_date ? $promo->start_date->format('Y-m-d H:i:s') : null,
+                                'end_date' => $promo->end_date ? $promo->end_date->format('Y-m-d H:i:s') : null,
+                            ];
+                        }
+                    }
+                }
+            }
+        }
+
+        foreach ($items as $val) {
+            $pid = is_object($val) ? ($val->product_id ?? ($val->id ?? null)) : ($val['product_id'] ?? ($val['id'] ?? null));
+            if ($pid) {
+                $val->buy_x_get_y = $bogoByProduct[$pid] ?? null;
+            }
+        }
+    }
+
+    private function queryBestSellingByCategory($categoryId, $limit)
+    {
+        return DB::table('ec_product_category_product')
+            ->select(
+                DB::raw('CAST(ec_products.price AS DECIMAL(8,2)) as price'),
+                'ec_product_categories.id as category_id',
+                'ec_product_category_product.product_id',
+                'ec_products.name as product_name',
+                'ec_products.name_ar as product_name_ar',
+                'ec_product_categories.name as category_name',
+                'ec_products.image',
+                'ec_products.images',
+                'ec_products.description',
+                'ec_products.quantity as product_qty',
+                'ec_products.sale_price',
+                'ec_products.maximum_order_quantity',
+                DB::raw('COALESCE(sales_agg.total_sales, 0) as sales') // Use the joined sales data
+            )
+            ->join('ec_product_categories', 'ec_product_category_product.category_id', '=', 'ec_product_categories.id')
+            ->join('ec_products', 'ec_product_category_product.product_id', '=', 'ec_products.id')
+            // Join to exclude collections
+            ->leftJoin('ec_product_collection_products', 'ec_product_collection_products.product_id', '=', 'ec_products.id')
+            ->leftJoin('ec_product_collections', 'ec_product_collection_products.product_collection_id', '=', 'ec_product_collections.id')
+            // SUBQUERY JOIN for Performance: Calculate sales in SQL to allow Sorting
+            ->leftJoin(DB::raw('(SELECT product_id, SUM(qty) as total_sales FROM ec_order_product JOIN ec_orders ON ec_order_product.order_id = ec_orders.id GROUP BY product_id) as sales_agg'), 'sales_agg.product_id', '=', 'ec_products.id')
+            ->where('ec_product_category_product.category_id', $categoryId)
+            ->where('ec_product_categories.status', 'published')
+            ->whereNull('ec_product_collections.name') // Ensure not part of a collection
+            ->orderBy('sales', 'desc') // Sort by the calculated sales
+            ->limit($limit)
+            ->get();
+    }
+
+    private function hydrateProductDetails($val)
+    {
+        // 1. Labels
+        $val->labels = DB::table('ec_product_label_products')
+            ->select('ec_product_labels.name as label_name', 'ec_product_labels.color as label_color')
+            ->join('ec_product_labels', 'ec_product_label_products.product_label_id', '=', 'ec_product_labels.id')
+            ->where('product_id', $val->product_id)
+            ->get();
+
+        // 2. Tags
+        $val->tags = DB::table('ec_product_tag_product')
+            ->join('ec_product_tags', 'ec_product_tag_product.tag_id', '=', 'ec_product_tags.id')
+            ->where('product_id', $val->product_id)
+            ->pluck('ec_product_tags.name')
+            ->toArray();
+
+        // 3. Subcategory
+        $val->subcategory = DB::table('ec_product_categories')
+            ->select('name as subcategory_name')
+            ->join('ec_product_category_product', 'ec_product_category_product.category_id', '=', 'ec_product_categories.id')
+            ->where('product_id', $val->product_id)
+            ->where('ec_product_categories.parent_id', '!=', 0)
+            ->first();
+
+        $total_sales = OrderProduct::select(DB::raw('SUM(qty) as total_sales'))
+            ->join('ec_orders', 'ec_order_product.order_id', '=', 'ec_orders.id')
+            // ->where('ec_orders.status', 'completed') // Optional: filter by order status
+            ->where('product_id', $val->product_id)
+            ->groupBy('product_id')
+            // ->orderBy('total_sales', 'desc')
+            // ->limit(10) // Optional: limit to top 10
+            ->first();
+
+        $val->sales = $total_sales ? intval($total_sales->total_sales) : 0;
+
+        // 4. Discounts (Logic preserved from your snippet)
+        $val->discount = null;
+
+        $individualDiscount = Promotion::where('type', 'discount')
+            ->where('start_date', '<=', now())
+            ->where('end_date', '>=', now())
+            ->whereHas('discountRules', function ($query) {
+                $query->where('apply_to', 'individual');
+            })
+            ->whereHas('discountRules.individualRules', function ($query) use ($val) {
+                $query->where('product_id', $val->product_id);
+            })
+            ->with(['discountRules.individualRules' => function ($query) use ($val) {
+                $query->where('product_id', $val->product_id);
+            }])
+            ->first();
+
+        if ($individualDiscount) {
+            $discountRule = $individualDiscount->discountRules->first();
+            $individualRule = $discountRule ? $discountRule->individualRules->first() : null;
+            if ($individualRule) {
+                $val->discount = (object) [
+                    'value' => intval($individualRule->value),
+                    'apply_to' => $discountRule->apply_to,
+                    'discount_type' => $individualRule->discount_type,
+                    'final_price' => $individualRule->final_price,
+                    'start_date' => $individualDiscount->start_date->format('Y-m-d H:i:s'),
+                    'end_date' => $individualDiscount->end_date->format('Y-m-d H:i:s'),
+                ];
+            }
+        } else {
+            // Group Discount Logic
+            $groupDiscount = Promotion::where('type', 'discount')
+                ->where('start_date', '<=', now())
+                ->where('end_date', '>=', now())
+                ->whereHas('discountRules', function ($query) {
+                    $query->where('apply_to', '!=', 'individual');
+                })
+                ->whereHas('discountRules.products', function ($query) use ($val) {
+                    $query->where('product_id', $val->product_id);
+                })
+                ->first();
+
+            if ($groupDiscount) {
+                $discountRule = $groupDiscount->discountRules->first();
+                if ($discountRule) {
+                    $val->discount = (object) [
+                        'value' => intval($discountRule->percentage),
+                        'apply_to' => $discountRule->apply_to,
+                        'discount_type' => 'percent',
+                        'start_date' => $groupDiscount->start_date->format('Y-m-d H:i:s'),
+                        'end_date' => $groupDiscount->end_date->format('Y-m-d H:i:s'),
+                    ];
+                }
+            }
+        }
+        
+        // 5. Coupons (Logic preserved)
+        $coupons = Promotion::where('type', 'coupon')
+        ->where('start_date', '<=', now())
+        ->where('end_date', '>=', now())
+        ->whereHas('couponRules.products', function ($query) use ($val) {
+            $query->where('product_id', $val->product_id);
+        })
+        ->with(['couponRules' => function ($query) use ($val) {
+            $query->whereNotNull('coupon_code')
+                ->select('id', 'promotion_id', 'coupon_code', 'percentage')
+                ->with(['products' => function ($subQuery) use ($val) {
+                    $subQuery->where('product_id', $val->product_id)
+                            ->select('id', 'coupon_rule_id', 'product_id');
+                }]);
+        }])
+        ->get();
+
+        $val->coupon = []; 
+        foreach ($coupons as $promotion) {
+            foreach ($promotion->couponRules as $couponRule) {
+                if ($couponRule->coupon_code && $couponRule->products->isNotEmpty()) {
+                    $val->coupon[strtolower($couponRule->coupon_code)] = [
+                        'code' => strtolower($couponRule->coupon_code),
+                        'value' => intval($couponRule->percentage),
+                        'start_date' => $promotion->start_date->format('Y-m-d H:i:s'),
+                        'end_date' => $promotion->end_date->format('Y-m-d H:i:s'),
+                    ];
+                }
+            }
+        }
+    }
 }

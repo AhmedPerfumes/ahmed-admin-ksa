@@ -8,6 +8,7 @@ use Botble\Base\Http\Responses\BaseHttpResponse;
 use PHPMailer\PHPMailer\PHPMailer;
 use PHPMailer\PHPMailer\Exception;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Http\Request;
 
 class ProductReviewController extends Controller
@@ -29,6 +30,9 @@ class ProductReviewController extends Controller
         // Set the status to the system's "PUBLISHED" value
         $productReview->status = 'published';
         $productReview->save();
+
+        // Invalidate cached combined reviews for this product
+        Cache::forget("product_reviews_combined_{$productReview->product_id}");
 
         $couponSuccess = false;
         $selectedCouponId = $request->input('couponId');
@@ -344,6 +348,9 @@ class ProductReviewController extends Controller
     {
         $productReview->status = 'deleted'; // A new, custom status
         $productReview->save();
+
+        // Invalidate cached combined reviews for this product
+        Cache::forget("product_reviews_combined_{$productReview->product_id}");
 
         // This sends back a standard success message that the admin table understands.
         return $response->setMessage('Review moved to trash successfully!');
